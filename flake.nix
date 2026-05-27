@@ -42,14 +42,14 @@
               libogg
               libpng
               libvorbis
-              xorg.libXi
-              xorg.libXmu
-              xorg.libXxf86vm
+              libxi
+              libxmu
+              libxxf86vm
             ];
 
             propagatedBuildInputs = with pkgs; [
-              xorg.xorgproto
-              xorg.libX11
+              xorgproto
+              libx11
               libGL
               libGLU
             ];
