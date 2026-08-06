@@ -85,6 +85,8 @@
 
             src = nixpkgs.lib.cleanSource ./.;
 
+            enableParallelBuilding = true;
+
             nativeBuildInputs = with pkgs; [
               pkg-config
               gcc
