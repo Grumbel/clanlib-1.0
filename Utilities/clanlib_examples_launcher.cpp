@@ -1,5 +1,5 @@
 /*
-**  ClanLib examples launcher — graphical menu for packaged demos
+**  ClanLib examples launcher — big-button grid; click to launch
 */
 #include <ClanLib/core.h>
 #include <ClanLib/application.h>
@@ -20,9 +20,35 @@
 #include <unistd.h>
 #endif
 
+class ExamplesLauncher;
+
+// One click target per example so each big button launches directly.
+class ExampleButton
+{
+public:
+	ExampleButton(ExamplesLauncher *owner, int index, CL_Button *button)
+		: owner(owner), index(index), button(button)
+	{
+		slot = button->sig_clicked().connect(this, &ExampleButton::on_click);
+	}
+
+	void on_click();
+
+	void set_position(const CL_Rect &r) { button->set_position(r); }
+	void show(bool v) { button->show(v); }
+
+private:
+	ExamplesLauncher *owner;
+	int index;
+	CL_Button *button;
+	CL_Slot slot;
+};
+
 class ExamplesLauncher : public CL_ClanApplication
 {
 public:
+	friend class ExampleButton;
+
 	int main(int argc, char **argv)
 	{
 		CL_ConsoleWindow console("ClanLib Examples");
@@ -45,14 +71,12 @@ public:
 				return 1;
 			}
 
-			// Direct launch: clanlib-examples basic2d
 			if (argc >= 2 && argv[1][0] != '-')
 			{
-				std::string name = argv[1];
-				int idx = find_example(name);
+				int idx = find_example(argv[1]);
 				if (idx < 0)
 				{
-					std::cout << "Unknown example: " << name << std::endl;
+					std::cout << "Unknown example: " << argv[1] << std::endl;
 					list_to_stdout();
 					return 1;
 				}
@@ -65,38 +89,56 @@ public:
 				return 0;
 			}
 
-			CL_DisplayWindow display("ClanLib Examples", 520, 480, false, true);
-			CL_Slot slot_quit = display.sig_window_close().connect(this, &ExamplesLauncher::on_quit);
+			const int win_w = 960;
+			const int win_h = 740;
+			CL_DisplayWindow display("ClanLib Examples", win_w, win_h, false, true);
+			slots.connect(display.sig_window_close(), this, &ExamplesLauncher::on_quit);
 
 			CL_ResourceManager gui_resources = load_gui_resources();
 			CL_StyleManager_Silver style(&gui_resources);
 			CL_GUIManager gui(&style);
 			guimanager = &gui;
 
-			CL_Slot slot_paint = gui.sig_paint().connect(this, &ExamplesLauncher::on_paint);
-
-			// Client area content parented to the GUI manager (fullscreen root)
-			CL_Label title(CL_Point(20, 16), "ClanLib 1.0 Examples", &gui);
-			CL_Label hint(CL_Point(20, 40),
-				"Select an example and click Run (or double-click). Esc quits.", &gui);
-
-			listbox = new CL_ListBox(CL_Rect(20, 70, 500, 400), &gui);
-			for (std::size_t i = 0; i < examples.size(); ++i)
-				listbox->insert_item(examples[i].label);
-			if (!examples.empty())
-				listbox->set_current_item(0);
-
-			btn_run = new CL_Button(CL_Rect(20, 420, 140, 450), "Run", &gui);
-			btn_quit = new CL_Button(CL_Rect(160, 420, 280, 450), "Quit", &gui);
-
-			slots.connect(btn_run->sig_clicked(), this, &ExamplesLauncher::on_run);
-			slots.connect(btn_quit->sig_clicked(), this, &ExamplesLauncher::on_quit);
-			slots.connect(listbox->sig_activated(), this, &ExamplesLauncher::on_activated);
-
+			slots.connect(gui.sig_paint(), this, &ExamplesLauncher::on_paint);
 			slots.connect(display.get_ic()->get_keyboard().sig_key_down(),
 				this, &ExamplesLauncher::on_key);
+			slots.connect(display.get_ic()->get_mouse().sig_key_down(),
+				this, &ExamplesLauncher::on_mouse_down);
+
+			new CL_Label(CL_Point(24, 14),
+				"ClanLib 1.0 Examples — press a big button to launch", &gui);
+			new CL_Label(CL_Point(24, 38),
+				"Mouse wheel or Up/Down scrolls   |   Esc quits", &gui);
+
+			CL_Button *quit_btn = new CL_Button(
+				CL_Rect(win_w - 150, 12, win_w - 24, 56), "Quit", &gui);
+			slots.connect(quit_btn->sig_clicked(), this, &ExamplesLauncher::on_quit);
+
+			grid_top = 72;
+			grid_left = 24;
+			grid_cols = 4;
+			btn_w = 200;
+			btn_h = 40;
+			btn_gap_x = 14;
+			btn_gap_y = 12;
+			view_h = win_h - grid_top - 24;
+			scroll_y = 0;
+
+			for (std::size_t i = 0; i < examples.size(); ++i)
+			{
+				CL_Button *b = new CL_Button(
+					CL_Rect(0, 0, btn_w, btn_h),
+					examples[i].label,
+					&gui);
+				example_buttons.push_back(new ExampleButton(this, static_cast<int>(i), b));
+			}
+			layout_buttons();
 
 			gui.run();
+
+			for (std::size_t i = 0; i < example_buttons.size(); ++i)
+				delete example_buttons[i];
+			example_buttons.clear();
 		}
 		catch (CL_Error &e)
 		{
@@ -111,17 +153,19 @@ public:
 private:
 	struct Example
 	{
-		std::string label;   // short name shown in list
-		std::string path;    // full path to wrapper/binary
+		std::string label;
+		std::string path;
 	};
 
 	std::vector<Example> examples;
+	std::vector<ExampleButton *> example_buttons;
 	std::string examples_dir;
 	CL_GUIManager *guimanager;
-	CL_ListBox *listbox;
-	CL_Button *btn_run;
-	CL_Button *btn_quit;
 	CL_SlotContainer slots;
+
+	int grid_top, grid_left, grid_cols;
+	int btn_w, btn_h, btn_gap_x, btn_gap_y;
+	int view_h, scroll_y;
 
 	static std::string dirname_of(const std::string &path)
 	{
@@ -135,12 +179,10 @@ private:
 
 	std::string discover_examples_dir(int argc, char **argv)
 	{
-		// Packaged installs set this to the directory of example wrappers.
 		const char *env = std::getenv("CLANLIB_EXAMPLES_BIN");
 		if (env && env[0])
 			return std::string(env);
 
-		// Prefer directory of this executable (often $out/bin via wrapper)
 		std::string self = (argc > 0 && argv[0]) ? argv[0] : "";
 		if (!self.empty() && self[0] == '/')
 			return dirname_of(self);
@@ -170,9 +212,8 @@ private:
 			if (scanner.is_directory())
 				continue;
 			std::string name = scanner.get_name();
-			if (name == "clanlib-examples")
+			if (name == "clanlib-examples" || name == "clanlib-examples-tui")
 				continue;
-			// Only runnable wrappers / binaries
 			if (name.find("clanlib-") != 0)
 				continue;
 
@@ -194,13 +235,8 @@ private:
 			short_name = short_name.substr(prefix.size());
 
 		for (std::size_t i = 0; i < examples.size(); ++i)
-		{
 			if (examples[i].label == short_name || examples[i].label == name)
 				return static_cast<int>(i);
-			if (examples[i].path.size() >= name.size() &&
-			    examples[i].path.compare(examples[i].path.size() - name.size(), name.size(), name) == 0)
-				return static_cast<int>(i);
-		}
 		return -1;
 	}
 
@@ -213,37 +249,61 @@ private:
 
 	CL_ResourceManager load_gui_resources()
 	{
-		// Try locations used by the packaged layout and source tree
+		std::string from_bin =
+			examples_dir + "/../share/clanlib-examples/Resources/GUIStyleSilver/gui.xml";
 		const char *candidates[] = {
-			"GUIStyleSilver/gui.xml",
-			"../share/clanlib-examples/Resources/GUIStyleSilver/gui.xml",
-			"../../Resources/GUIStyleSilver/gui.xml",
 			"Resources/GUIStyleSilver/gui.xml",
+			"GUIStyleSilver/gui.xml",
+			"../../Resources/GUIStyleSilver/gui.xml",
 			0
 		};
 
-		// Also try relative to examples_dir (nix: .../bin -> .../share/...)
-		std::string from_bin = examples_dir + "/../share/clanlib-examples/Resources/GUIStyleSilver/gui.xml";
-
-		try
-		{
-			return CL_ResourceManager(from_bin);
-		}
-		catch (CL_Error &)
-		{
-		}
+		try { return CL_ResourceManager(from_bin); }
+		catch (CL_Error &) {}
 
 		for (int i = 0; candidates[i]; ++i)
 		{
-			try
-			{
-				return CL_ResourceManager(candidates[i]);
-			}
-			catch (CL_Error &)
-			{
-			}
+			try { return CL_ResourceManager(candidates[i]); }
+			catch (CL_Error &) {}
 		}
 		throw CL_Error("Could not load GUIStyleSilver/gui.xml");
+	}
+
+	int content_height() const
+	{
+		int n = static_cast<int>(examples.size());
+		int rows = (n + grid_cols - 1) / grid_cols;
+		if (rows < 1)
+			rows = 1;
+		return rows * (btn_h + btn_gap_y);
+	}
+
+	void clamp_scroll()
+	{
+		int max_scroll = content_height() - view_h;
+		if (max_scroll < 0)
+			max_scroll = 0;
+		if (scroll_y < 0)
+			scroll_y = 0;
+		if (scroll_y > max_scroll)
+			scroll_y = max_scroll;
+	}
+
+	void layout_buttons()
+	{
+		clamp_scroll();
+		for (std::size_t i = 0; i < example_buttons.size(); ++i)
+		{
+			int col = static_cast<int>(i) % grid_cols;
+			int row = static_cast<int>(i) / grid_cols;
+			int x = grid_left + col * (btn_w + btn_gap_x);
+			int y = grid_top + row * (btn_h + btn_gap_y) - scroll_y;
+
+			bool visible = (y + btn_h > grid_top) && (y < grid_top + view_h);
+			example_buttons[i]->show(visible);
+			if (visible)
+				example_buttons[i]->set_position(CL_Rect(x, y, x + btn_w, y + btn_h));
+		}
 	}
 
 	void run_example(int index)
@@ -271,17 +331,6 @@ private:
 #endif
 	}
 
-	void on_run()
-	{
-		int idx = listbox->get_current_item();
-		run_example(idx);
-	}
-
-	void on_activated(int index)
-	{
-		run_example(index);
-	}
-
 	void on_quit()
 	{
 		if (guimanager)
@@ -292,12 +341,44 @@ private:
 	{
 		if (key.id == CL_KEY_ESCAPE)
 			on_quit();
-		else if (key.id == CL_KEY_ENTER || key.id == CL_KEY_RETURN)
-			on_run();
+		else if (key.id == CL_KEY_DOWN || key.id == CL_KEY_NEXT)
+		{
+			scroll_y += (key.id == CL_KEY_NEXT) ? view_h : (btn_h + btn_gap_y);
+			layout_buttons();
+		}
+		else if (key.id == CL_KEY_UP || key.id == CL_KEY_PRIOR)
+		{
+			scroll_y -= (key.id == CL_KEY_PRIOR) ? view_h : (btn_h + btn_gap_y);
+			layout_buttons();
+		}
+	}
+
+	void on_mouse_down(const CL_InputEvent &e)
+	{
+		if (e.id == CL_MOUSE_WHEEL_UP)
+		{
+			scroll_y -= (btn_h + btn_gap_y) * 2;
+			layout_buttons();
+		}
+		else if (e.id == CL_MOUSE_WHEEL_DOWN)
+		{
+			scroll_y += (btn_h + btn_gap_y) * 2;
+			layout_buttons();
+		}
 	}
 
 	void on_paint()
 	{
-		CL_Display::clear(CL_Color(40, 44, 52));
+		CL_Display::clear(CL_Color(36, 40, 48));
+		CL_Display::fill_rect(
+			CL_Rect(grid_left - 10, grid_top - 8,
+				grid_left + grid_cols * (btn_w + btn_gap_x) + 4,
+				grid_top + view_h + 8),
+			CL_Color(28, 30, 36));
 	}
 } app;
+
+void ExampleButton::on_click()
+{
+	owner->run_example(index);
+}
