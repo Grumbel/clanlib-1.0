@@ -29,7 +29,8 @@
 */
 
 #include <cstdio>
-#include <errno.h>
+#include <cstdlib>
+#include <cerrno>
 #include <cstring>
 
 #include "display_window_opengl.h"
@@ -228,9 +229,13 @@ void CL_DisplayWindow_OpenGL::create_window(const CL_DisplayWindowDescription &d
 		vi = glXChooseVisual(disp, DefaultScreen(disp), gl_attribs_single);
 		printf("Requested visual not supported by your OpenGL implementation. Falling back on singlebuffered Visual!\n");
 	}
+	if (vi == NULL)
+		throw CL_Error("glXChooseVisual failed: no suitable GLX visual available");
 
 	// create a GLX context
 	context = glXCreateContext(disp, vi, share_context, True);
+	if (context == NULL)
+		throw CL_Error("glXCreateContext failed");
 
 	if( share_context == NULL )
 		share_context = context;
@@ -558,92 +563,127 @@ static int cmpmodes(const void *va, const void *vb)
 
 void CL_DisplayWindow_OpenGL::set_resolution(void)
 {
-	int i, dotclock, mode_count, fs_width, fs_height;
-	XF86VidModeModeInfo **modes;
+	/* On modern Linux (composited desktops, multi-monitor, KMS-only
+	   drivers) XF86VidMode is often unavailable or ineffective.  We
+	   try it when present, but always fall back to a borderless
+	   override-redirect window at the current desktop resolution. */
+	int i, dotclock = 0, mode_count = 0, fs_width, fs_height;
+	XF86VidModeModeInfo **modes = NULL;
 	XF86VidModeModeLine current_mode;
+	int major = 0, minor = 0;
+	Bool have_vidmode = False;
 
 	current_mode.privsize = 0;
-	XF86VidModeGetModeLine(disp, vi->screen, &dotclock, &current_mode);
-	if (!XF86VidModeGetAllModeLines(disp, 0, &mode_count, &modes))
-		mode_count = 0;
+	current_mode.c_private = NULL;
 
-	/* Search for an exact matching video mode.  */
-	for (i = 0; i < mode_count; i++) {
-		if ((modes[i]->hdisplay == width) && 
-		    (modes[i]->vdisplay == height))
-			break;
-	}
+	if (XF86VidModeQueryVersion(disp, &major, &minor))
+		have_vidmode = True;
 
-	/* Search for a non exact match (smallest bigger res). */
-	if (i == mode_count) {
-		int best_width = 0, best_height = 0;
-		qsort(modes, mode_count, sizeof(void *), cmpmodes);
-		for (i = mode_count-1; i > 0; i--) {
-			if ( ! best_width ) {
-				if ( (modes[i]->hdisplay >= width) &&
-				     (modes[i]->vdisplay >= height) ) {
-					best_width = modes[i]->hdisplay;
-					best_height = modes[i]->vdisplay;
-				}
-			} else {
-				if ( (modes[i]->hdisplay != best_width) ||
-				     (modes[i]->vdisplay != best_height) ) {
-					i++;
-					break;
-				}
-			}
-		}
-	}
-
-	/* Switch video mode */
-	if (i >= 0)
+	if (have_vidmode)
 	{
-		if ((modes[i]->hdisplay != current_mode.hdisplay) ||
-		    (modes[i]->vdisplay != current_mode.vdisplay))
+		if (!XF86VidModeGetModeLine(disp, vi->screen, &dotclock, &current_mode))
+			have_vidmode = False;
+		else if (!XF86VidModeGetAllModeLines(disp, vi->screen, &mode_count, &modes))
 		{
-			if (old_x == -1 && old_y == -1)
-			{
-				XF86VidModeModeLine *l =
-					(XF86VidModeModeLine *)((char *)
-						&old_mode +
-						sizeof(old_mode.dotclock));
-				*l = current_mode;
-				old_mode.dotclock = dotclock;
-				XF86VidModeGetViewPort(disp, vi->screen,
-					&old_x, &old_y);
-			}
-			XF86VidModeSwitchToMode(disp, vi->screen,
-				modes[i]);
+			mode_count = 0;
+			modes = NULL;
+			have_vidmode = False;
 		}
-		fs_width  = modes[i]->hdisplay;
-		fs_height = modes[i]->vdisplay;
 	}
-	else
+
+	if (have_vidmode && mode_count > 0)
 	{
+		/* Search for an exact matching video mode.  */
+		for (i = 0; i < mode_count; i++) {
+			if ((modes[i]->hdisplay == width) &&
+			    (modes[i]->vdisplay == height))
+				break;
+		}
+
+		/* Search for a non exact match (smallest bigger res). */
+		if (i == mode_count) {
+			int best_width = 0, best_height = 0;
+			qsort(modes, mode_count, sizeof(void *), cmpmodes);
+			for (i = mode_count - 1; i >= 0; i--) {
+				if (!best_width) {
+					if ((modes[i]->hdisplay >= width) &&
+					    (modes[i]->vdisplay >= height)) {
+						best_width = modes[i]->hdisplay;
+						best_height = modes[i]->vdisplay;
+					}
+				} else {
+					if ((modes[i]->hdisplay != best_width) ||
+					    (modes[i]->vdisplay != best_height)) {
+						i++;
+						break;
+					}
+				}
+			}
+			if (i < 0)
+				i = 0;
+		}
+
+		/* Switch video mode when needed */
+		if (i >= 0 && i < mode_count)
+		{
+			if ((modes[i]->hdisplay != current_mode.hdisplay) ||
+			    (modes[i]->vdisplay != current_mode.vdisplay))
+			{
+				if (old_x == -1 && old_y == -1)
+				{
+					/* Save current mode for restore.  Layout of
+					   XF86VidModeModeInfo is stable: ModeLine follows
+					   the dotclock field. */
+					XF86VidModeModeLine *l =
+						(XF86VidModeModeLine *)((char *)
+							&old_mode +
+							sizeof(old_mode.dotclock));
+					*l = current_mode;
+					old_mode.dotclock = dotclock;
+					XF86VidModeGetViewPort(disp, vi->screen,
+						&old_x, &old_y);
+				}
+				if (!XF86VidModeSwitchToMode(disp, vi->screen, modes[i]))
+				{
+					/* Mode switch failed (common under modern WMs).
+					   Continue with current desktop resolution. */
+					have_vidmode = False;
+				}
+			}
+			if (have_vidmode)
+			{
+				fs_width  = modes[i]->hdisplay;
+				fs_height = modes[i]->vdisplay;
+				XF86VidModeLockModeSwitch(disp, vi->screen, True);
+				XF86VidModeSetViewPort(disp, vi->screen, 0, 0);
+			}
+		}
+		else
+			have_vidmode = False;
+	}
+
+	if (!have_vidmode)
+	{
+		/* Fallback: use current screen size (works with compositors). */
 		fs_width  = DisplayWidth(disp, vi->screen);
 		fs_height = DisplayHeight(disp, vi->screen);
+		old_x = old_y = -1; /* nothing to restore */
 	}
 
-	/* center window */
+	/* center drawing window inside the fullscreen surface */
 	XMoveWindow(disp, window, (fs_width - width) / 2,
 		(fs_height - height) / 2);
 
-	/* Lock mode switching.  */
-	XF86VidModeLockModeSwitch(disp, vi->screen, True);
-	       
-	/* Set viewport. */
-	XF86VidModeSetViewPort(disp, vi->screen, 0, 0);
+	/* clean up VidMode data */
+	if (current_mode.privsize && current_mode.c_private)
+		XFree(current_mode.c_private);
 
-	/* clean up */
-	if (current_mode.privsize)
-	  XFree(current_mode.c_private);
-
-	if (mode_count)
+	if (modes && mode_count)
 	{
-	  for (i = 0; i < mode_count; i++)
-	    if (modes[i]->privsize)
-	      XFree(modes[i]->c_private);
-	  XFree(modes);
+		for (i = 0; i < mode_count; i++)
+			if (modes[i] && modes[i]->privsize && modes[i]->c_private)
+				XFree(modes[i]->c_private);
+		XFree(modes);
 	}
 }
 
@@ -714,11 +754,16 @@ void CL_DisplayWindow_OpenGL::set_windowed()
 	if(fs_window == None)
 		return;
 
-	// Only restore mode if we ever switched mode.
+	/* Only restore mode if we previously switched via XF86VidMode. */
 	if (old_x != -1 || old_y != -1)
 	{
-		XF86VidModeSwitchToMode(disp, vi->screen, &old_mode);
-		XF86VidModeSetViewPort(disp, vi->screen, old_x, old_y);
+		int major = 0, minor = 0;
+		if (XF86VidModeQueryVersion(disp, &major, &minor))
+		{
+			XF86VidModeLockModeSwitch(disp, vi->screen, False);
+			XF86VidModeSwitchToMode(disp, vi->screen, &old_mode);
+			XF86VidModeSetViewPort(disp, vi->screen, old_x, old_y);
+		}
 		old_x = old_y = -1;
 	}
 
