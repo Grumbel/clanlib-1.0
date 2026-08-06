@@ -246,12 +246,38 @@
 
             installPhase = ''
               runHook preInstall
+
+              # Graphical ClanLib launcher (default for nix run .)
+              export PKG_CONFIG_PATH="${clanlib}/lib/pkgconfig''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+              pc_pkgs=""
+              for lib in clanApp clanCore clanDisplay clanGL clanGUI clanGUIStyleSilver; do
+                if pkg-config --exists "''${lib}-1.0" 2>/dev/null; then
+                  pc_pkgs="$pc_pkgs ''${lib}-1.0"
+                elif pkg-config --exists "$lib" 2>/dev/null; then
+                  pc_pkgs="$pc_pkgs $lib"
+                fi
+              done
+              CFLAGS_L=$(pkg-config --cflags $pc_pkgs)
+              LIBS_L=$(pkg-config --libs $pc_pkgs)
+              # shellcheck disable=SC2086
+              $CXX -o $out/libexec/clanlib-examples/clanlib-examples                 $CFLAGS_L ${./Utilities/clanlib_examples_launcher.cpp}                 $LIBS_L -lGL -lGLU -lX11 -lXxf86vm -lXext -lXi                 || { echo "Failed to build graphical launcher"; exit 1; }
+
+              # Wrapper so GUI theme path resolves; cwd is share root
+              makeWrapper $out/libexec/clanlib-examples/clanlib-examples $out/bin/clanlib-examples                 --run "cd '$out/share/clanlib-examples'"                 --prefix LD_LIBRARY_PATH : "${clanlib}/lib"                 --set CLANLIB_EXAMPLES_BIN "$out/bin"
+
+              # Optional text UI fallback
+              install -Dm755 ${./Utilities/clanlib-examples-menu.sh} $out/bin/clanlib-examples-tui
+
               mkdir -p $out/share/doc/clanlib-examples
               {
                 echo "ClanLib example binaries (wrappers set cwd to data dirs):"
                 ls -1 $out/bin 2>/dev/null || true
                 echo ""
                 echo "Data root: $out/share/clanlib-examples"
+                echo ""
+                echo "Graphical menu:  nix run .     (or clanlib-examples)"
+                echo "Text menu:       clanlib-examples-tui"
+                echo "List examples:   clanlib-examples --list"
               } > $out/share/doc/clanlib-examples/README
               runHook postInstall
             '';
@@ -263,9 +289,15 @@
           };
         };
 
-        apps.default = {
-          type = "app";
-          program = "${self.packages.${system}.examples}/bin/clanlib-basic2d";
+        apps = {
+          default = {
+            type = "app";
+            program = "${self.packages.${system}.examples}/bin/clanlib-examples";
+          };
+          examples = {
+            type = "app";
+            program = "${self.packages.${system}.examples}/bin/clanlib-examples";
+          };
         };
       }
     );
